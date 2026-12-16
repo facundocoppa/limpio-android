@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.13
+// @version      2.14
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -27,15 +27,17 @@
     ocultarAnuncios: true,
     filtrarPorPais: true,
     excepcionCuentasQueSigo: true,      // nunca ocultar por país a quien seguís
-    ocultarRespuestasVerificados: true, // respuestas de tildes azules pagos que no seguís
+    ocultarRespuestasVerificados: true, // tildes azules pagos que no seguís, solo si insisten:
+    maxRespuestasVerificadoPorPost: 2,  // ...más de estas respuestas en un mismo post (se ocultan todas)
+    conversacionesVerificadoPorDia: 4,  // ...o respondiendo en estas conversaciones distintas en 24 horas
     ocultarModulos: true,               // A quién seguir, Premium, Grok, tendencias
     mostrarBanderas: true,              // bandera del país al lado del nombre
     ocultarLikesYVistas: true,
     ocultarRespuestasCuentasNuevas: true, // respuestas de cuentas recientes que no seguís
     mesesCuentaNueva: 6,                  // cuántos meses de antigüedad cuentan como "nueva"
     ocultarMuchosCambiosDeNombre: true,   // cuentas que se cambiaron el @ muchas veces
-    maxCambiosDeNombre: 5,                // a partir de cuántos cambios se oculta...
-    mesesCambioReciente: 6,               // ...si el último cambio fue en estos últimos meses
+    maxCambiosDeNombre: 10,               // solo casos extremos: 10 cambios o más...
+    mesesCambioReciente: 1,               // ...y el último en el último mes
     avisoUbicacionSospechosa: true,       // ⚠️ si la bio no coincide, posible VPN o se conecta desde otro país
     ocultarSpamConGancho: true,           // "link en mi perfil", Telegram, OnlyFans, cripto...
     ocultarSinFotoDePerfil: true,         // cuentas con la foto por defecto que no seguís
@@ -706,7 +708,7 @@
     }, 1000);
   }
   const NOMBRES_MOTIVO = {
-    anuncio: 'Anuncio', pais: 'País bloqueado', verificado: 'Tilde azul en respuestas', nueva: 'Cuenta nueva',
+    anuncio: 'Anuncio', pais: 'País bloqueado', verificado: 'Tilde azul insistente', nueva: 'Cuenta nueva',
     nombres: 'Muchos cambios de @', spam: 'Spam con gancho', sinfoto: 'Sin foto de perfil',
     bandera: 'Bandera o ubicación', bait: 'Engagement bait', violento: 'Insulto violento', alarmismo: 'Alarmismo',
     vague: 'Vague posting', impostor: 'Impostor de periodista', nota: 'Nota de la Comunidad', spoiler: 'Spoiler',
@@ -1840,6 +1842,61 @@
   }
 
   // ---------- Decisión por post ----------
+  // ---------- Tildes azules insistentes ----------
+  // Un tilde azul pago no se oculta por responder una vez: solo si responde muchas veces
+  // en el mismo post o aparece respondiendo en muchas conversaciones distintas en el día.
+  const respuestasPorPost = new Map(); // conversación -> Map(@ -> Set(posts))
+  const CLAVE_INSISTENTES = 'xLimpioInsistentes';
+  const DIA = 24 * 3600 * 1000;
+  let insistentes = {};                // @ -> { conversación: fecha }
+  try { insistentes = JSON.parse(localStorage.getItem(CLAVE_INSISTENTES) || '{}') || {}; } catch (_) { insistentes = {}; }
+  let timerInsistentes = null;
+  function guardarInsistentes() {
+    clearTimeout(timerInsistentes);
+    timerInsistentes = setTimeout(() => {
+      const desde = Date.now() - DIA;
+      for (const h of Object.keys(insistentes)) {
+        for (const [c, t] of Object.entries(insistentes[h])) if (t < desde) delete insistentes[h][c];
+        if (!Object.keys(insistentes[h]).length) delete insistentes[h];
+      }
+      try { localStorage.setItem(CLAVE_INSISTENTES, JSON.stringify(insistentes)); } catch (_) { /* sin espacio */ }
+    }, 2000);
+  }
+  function idConversacion(principal) {
+    const m = location.pathname.match(/\/status\/(\d+)/);
+    if (m) return m[1];
+    const a = principal && articuloDe(principal);
+    return (a && claveDe(a)) || '';
+  }
+  function conversacionesDelDia(handle) {
+    const reg = insistentes[handle];
+    if (!reg) return 0;
+    const desde = Date.now() - DIA;
+    let n = 0;
+    for (const t of Object.values(reg)) if (t >= desde) n++;
+    return n;
+  }
+  // Anota la respuesta y devuelve cuántas lleva ese @ en este post
+  function anotarRespuestaVerificada(handle, conv, clave) {
+    if (!conv) return 0;
+    let porHandle = respuestasPorPost.get(conv);
+    if (!porHandle) { porHandle = new Map(); respuestasPorPost.set(conv, porHandle); }
+    let posts = porHandle.get(handle);
+    if (!posts) { posts = new Set(); porHandle.set(handle, posts); }
+    if (!posts.has(clave)) {
+      posts.add(clave);
+      // Al pasar el límite se vuelven a revisar las respuestas que ya se habían mostrado
+      if (posts.size === OPCIONES.maxRespuestasVerificadoPorPost + 1) programarEscaneo();
+    }
+    const reg = insistentes[handle] || (insistentes[handle] = {});
+    if (!reg[conv]) {
+      reg[conv] = Date.now();
+      guardarInsistentes();
+      if (conversacionesDelDia(handle) === OPCIONES.conversacionesVerificadoPorDia) programarEscaneo();
+    }
+    return posts.size;
+  }
+
   function decidir(celda, article, clave, principal) {
     if (OPCIONES.ocultarAnuncios && esAnuncio(article, clave)) return 'anuncio';
 
@@ -1909,9 +1966,16 @@
     }
 
     if (esRespuesta) {
-      // Respuestas de verificados pagos que no seguís
+      // Tildes azules pagos que no seguís, solo si insisten (el autor del post nunca cuenta)
       if (OPCIONES.ocultarRespuestasVerificados && esVerificadoPago(article)) {
-        return siNoLoSigo(handle, 'verificado');
+        const autorPost = autorDe(articuloDe(principal));
+        if (handle !== autorPost) {
+          const enEste = anotarRespuestaVerificada(handle, idConversacion(principal), clave);
+          if (enEste > OPCIONES.maxRespuestasVerificadoPorPost ||
+              conversacionesDelDia(handle) >= OPCIONES.conversacionesVerificadoPorDia) {
+            return siNoLoSigo(handle, 'verificado');
+          }
+        }
       }
       // Respuestas de cuentas nuevas que no seguís
       if (OPCIONES.ocultarRespuestasCuentasNuevas && pais !== undefined && meta.c > 0 &&
@@ -2276,7 +2340,7 @@
         (diag.errorJS ? `\nError: ${diag.errorJS}` : '')],
       ['', `Anuncios ocultos: ${estado.anuncios.size}`],
       ['', `Posts ocultos por país: ${estado.porPais.size}`],
-      ['', `Respuestas de verificados ocultas: ${estado.verificados.size}`],
+      ['', `Tildes azules insistentes ocultos: ${estado.verificados.size}`],
       ['', `Respuestas de cuentas nuevas ocultas: ${estado.nuevas.size}`],
       ['', `Cuentas con muchos cambios de @ ocultas: ${estado.nombres.size}`],
       ['', `Spam con gancho oculto: ${estado.spam.size}`],
