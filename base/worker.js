@@ -1,3 +1,4 @@
+// limpio-base
 // Base compartida de X limpio: guarda datos públicos de cuentas de X (país, fecha de
 // creación, cambios de @) para que varios dispositivos no tengan que consultarlos de nuevo.
 // No guarda nada personal: ni a quién sigue cada uno ni las cuentas permitidas.
