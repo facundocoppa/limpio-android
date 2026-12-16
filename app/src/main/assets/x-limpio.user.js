@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.11
+// @version      2.12
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -978,8 +978,20 @@
     return { reintentar: true };
   }
 
+  // En Firefox, Tampermonkey corre el script fuera de la página: ahí una dirección
+  // relativa ("/i/api/...") no es válida y el fetch común no sale como la página.
+  // content.fetch (solo Firefox) pide como la página; si no existe, se usa el normal.
+  const fetchPagina = (() => {
+    try {
+      // eslint-disable-next-line no-undef
+      if (typeof content !== 'undefined' && content && typeof content.fetch === 'function') return content.fetch.bind(content);
+    } catch (_) { /* sin acceso */ }
+    return window.fetch.bind(window);
+  })();
+  const absoluta = (url) => new URL(url, location.origin).href;
+
   async function pedir(url, token) {
-    return fetch(url, { headers: headers(token), credentials: 'include' });
+    return fetchPagina(absoluta(url), { headers: headers(token), credentials: 'include' });
   }
 
   async function consultarPais(handle) {
@@ -1102,7 +1114,7 @@
       .filter((n) => /\.js(\?|$)/.test(n)))];
     for (const src of scripts) {
       let t;
-      try { t = await (await fetch(src)).text(); } catch (_) { continue; }
+      try { t = await (await fetchPagina(absoluta(src))).text(); } catch (_) { continue; }
       const m = t.match(re);
       if (m) { g.id = m[1]; guardarRelay(); return m[1]; }
     }
