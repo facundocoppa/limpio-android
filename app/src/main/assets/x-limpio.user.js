@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.18
+// @version      2.19
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -2085,12 +2085,16 @@
     // Plegados que ya tocaste para ver
     if (PLEGADOS[motivo] && celda.getAttribute('data-x-limpio-ver') === clave) motivo = null;
 
+    // Si cambiaría de visible a oculto (o al revés) un post que ya pasaste, no se toca
+    const nuevoEstado = motivo ? (PLEGADOS[motivo] ? 'plegado' : motivo) : null;
+    if (celda.getAttribute(ATTR) !== nuevoEstado && yaPasado(celda)) return;
+
     let pliegue = celda.querySelector(':scope > .x-limpio-pliegue');
     if (pliegue && (!PLEGADOS[motivo] || pliegue.getAttribute('data-clave') !== clave)) { pliegue.remove(); pliegue = null; }
 
     if (motivo) {
       const valor = PLEGADOS[motivo] ? 'plegado' : motivo;
-      if (celda.getAttribute(ATTR) !== valor) { celda.setAttribute(ATTR, valor); cambiosDeAlto++; }
+      if (celda.getAttribute(ATTR) !== valor) celda.setAttribute(ATTR, valor);
       if (PLEGADOS[motivo] && !pliegue) {
         pliegue = document.createElement('div');
         pliegue.className = 'x-limpio-pliegue';
@@ -2107,7 +2111,6 @@
       registrar(motivo, clave, autorDe(article), article);
     } else if (celda.hasAttribute(ATTR)) {
       celda.removeAttribute(ATTR);
-      cambiosDeAlto++;
     }
     if (OPCIONES.ocultarLikesYVistas) { ocultarVistasEnTexto(article); ocultarNumerosLike(article); }
     if (OPCIONES.resaltarCuentasQueSigo) {
@@ -2226,43 +2229,11 @@
     }
   }
 
-  // ---------- Ancla de scroll ----------
-  // Ocultar algo que ya pasaste achica lo de arriba y la página salta. Chrome y Firefox lo
-  // compensan solos (scroll anchoring); Safari no, así que ahí se mantiene fijo a mano el
-  // primer post que estás viendo.
-  let cambiosDeAlto = 0;
-  const ANCLA_MANUAL = (() => {
-    try {
-      if (localStorage.getItem('xLimpioAncla') === '1') return true;
-      return !(window.CSS && CSS.supports && CSS.supports('overflow-anchor', 'auto'));
-    } catch (_) { return true; }
-  })();
-  const ocultaDelTodo = (c) => c.hasAttribute(ATTR) && c.getAttribute(ATTR) !== 'plegado';
-  // Posts visibles en pantalla, de arriba hacia abajo, con su posición antes del escaneo
-  function candidatosAncla(celdas) {
-    const lista = [];
-    for (const c of celdas) {
-      if (ocultaDelTodo(c)) continue;
-      const r = c.getBoundingClientRect();
-      if (r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) lista.push({ c, top: r.top, pos: r.top + window.scrollY });
-    }
-    return lista.sort((a, b) => a.top - b.top).slice(0, 8);
-  }
-  function posicionEnDocumento(el) { return el.getBoundingClientRect().top + window.scrollY; }
-  function sostenerAncla(ancla, posAntes) {
-    let base = posAntes;
-    const corregir = () => {
-      if (!ancla.isConnected || ocultaDelTodo(ancla)) return;
-      const ahora = posicionEnDocumento(ancla);
-      const d = ahora - base;
-      if (Math.abs(d) > 1) window.scrollBy(0, d);
-      base = ahora;
-    };
-    corregir();
-    requestAnimationFrame(corregir);
-    setTimeout(corregir, 150);
-    setTimeout(corregir, 400);
-  }
+  // ---------- No mover lo que ya pasaste ----------
+  // Cambiar el alto de un post que está por encima de lo que estás leyendo hace saltar la
+  // pantalla (sobre todo en Safari, con la lista virtual de X). Si la decisión llega tarde
+  // para un post que ya pasaste, se deja como está; si volvés a subir, se aplica ahí.
+  const yaPasado = (celda) => celda.getBoundingClientRect().top < 0;
 
   function escanearSinProteger() {
     diag.escaneos++;
@@ -2276,8 +2247,6 @@
     diag.articulosSueltos = document.querySelectorAll('article').length;
     let posts = 0, conAutor = 0;
     diag.ejemplo = '';
-    const candidatos = ANCLA_MANUAL && window.scrollY > 0 ? candidatosAncla(celdas) : [];
-    cambiosDeAlto = 0;
     for (const celda of celdas) {
       const art = articuloDe(celda);
       if (art) {
@@ -2290,11 +2259,6 @@
         }
       }
       try { evaluarCelda(celda, principal); } catch (e) { anotarError('post', e); }
-    }
-    if (cambiosDeAlto && candidatos.length) {
-      // El primero que sigue a la vista después del escaneo (el de arriba pudo haberse ocultado)
-      const elegido = candidatos.find((k) => k.c.isConnected && !ocultaDelTodo(k.c));
-      if (elegido) sostenerAncla(elegido.c, elegido.pos);
     }
     diag.posts = posts;
     diag.conAutor = conAutor;
