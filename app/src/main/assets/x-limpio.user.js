@@ -1,12 +1,16 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.10
+// @version      2.11
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
 // @inject-into  content
 // @noframes
+// @grant        none
+// @namespace    facundocoppa/limpio
+// @downloadURL  https://raw.githubusercontent.com/facundocoppa/limpio-android/main/app/src/main/assets/x-limpio.user.js
+// @updateURL    https://raw.githubusercontent.com/facundocoppa/limpio-android/main/app/src/main/assets/x-limpio.user.js
 // ==/UserScript==
 
 (function () {

@@ -1,11 +1,15 @@
 // ==UserScript==
 // @name         Instagram limpio
 // @description  Saca Reels, Explorar, sugeridos, publicidad (también en historias) y promos de Threads; feed cronológico que se corta al terminar lo nuevo.
-// @version      1.5
+// @version      1.6
 // @match        https://www.instagram.com/*
 // @run-at       document-start
 // @inject-into  content
 // @noframes
+// @grant        none
+// @namespace    facundocoppa/limpio
+// @downloadURL  https://raw.githubusercontent.com/facundocoppa/limpio-android/main/app/src/main/assets/instagram-limpio.user.js
+// @updateURL    https://raw.githubusercontent.com/facundocoppa/limpio-android/main/app/src/main/assets/instagram-limpio.user.js
 // ==/UserScript==
 
 (function () {
