@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.16
+// @version      2.17
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -971,6 +971,16 @@
   const frenos = { p: { n: 0, ultimo: 0 }, s: { n: 0, ultimo: 0 } };
   function fallo(r, msg, tipo) {
     if (r && r.status === 429) {
+      const c = cupo[tipo === 's' ? 's' : 'p'];
+      if (c && c.renueva > Date.now()) {
+        // X dice exactamente cuándo se renueva: esperar hasta ahí y nada más
+        if (tipo === 's') esperarPerfilHasta = c.renueva + 2000;
+        else esperarHasta = c.renueva + 2000;
+        estado.error = tipo === 's'
+          ? `X frenó las consultas de perfil; vuelven a las ${hora(c.renueva)}`
+          : `X permite ${c.limite || 50} consultas de país cada 15 minutos; se renuevan a las ${hora(c.renueva)}`;
+        return { reintentar: true, sinContar: true };
+      }
       const f = frenos[tipo === 's' ? 's' : 'p'];
       f.n = Date.now() - f.ultimo < 20 * 60000 ? f.n + 1 : 1;
       f.ultimo = Date.now();
@@ -1002,8 +1012,28 @@
   })();
   const absoluta = (url) => new URL(url, location.origin).href;
 
+  // Cupo de X: cuántas consultas quedan en la ventana actual y cuándo se renueva
+  const cupo = { p: null, s: null };
+  function anotarCupo(url, r) {
+    const quedan = r.headers.get('x-rate-limit-remaining');
+    const renueva = r.headers.get('x-rate-limit-reset');
+    if (quedan == null || renueva == null) return;
+    const tipo = /AboutAccountQuery/.test(url) ? 'p' : /UserByScreenName|UserByRestId/.test(url) ? 's' : null;
+    if (!tipo) return;
+    const c = { limite: Number(r.headers.get('x-rate-limit-limit')) || 0, quedan: Number(quedan), renueva: Number(renueva) * 1000 };
+    cupo[tipo] = c;
+    // Sin cupo: esperar justo hasta que se renueve, sin gastar consultas en un 429
+    if (c.quedan <= 0 && c.renueva > Date.now()) {
+      if (tipo === 'p') esperarHasta = Math.max(esperarHasta, c.renueva + 2000);
+      else esperarPerfilHasta = Math.max(esperarPerfilHasta, c.renueva + 2000);
+    }
+  }
+  const hora = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
   async function pedir(url, token) {
-    return fetchPagina(absoluta(url), { headers: headers(token), credentials: 'include' });
+    const r = await fetchPagina(absoluta(url), { headers: headers(token), credentials: 'include' });
+    try { anotarCupo(url, r); } catch (_) { /* sin cabeceras */ }
+    return r;
   }
 
   async function consultarPais(handle) {
@@ -1224,6 +1254,12 @@
     set.add(handle);
     cola.unshift(handle); // lo último que apareció en pantalla va primero
   }
+  // Cuentas que están en pantalla ahora (se rearma en cada escaneo): van primero
+  let enPantalla = new Set();
+  function tomarDeCola(cola) {
+    const i = cola.findIndex((h) => enPantalla.has(h));
+    return i >= 0 ? cola.splice(i, 1)[0] : cola.shift();
+  }
   const colaPerfil = [];
   const enColaPerfil = new Set();
   const encolarPais = (h) => encolar(colaPais, enColaPais, h);
@@ -1387,8 +1423,8 @@
     const hayPais = colaPais.length && !esperarBase;
     while (tareas.length < CONSULTAS_POR_TANDA &&
            ((!perfilFrenado && (colaSigue.length || colaPerfil.length)) || (colaPais.length && !esperarBase))) {
-      if (colaSigue.length && !perfilFrenado) tareas.push({ tipo: 's', h: colaSigue.shift() });
-      else if (hayPais && colaPais.length) tareas.push({ tipo: 'p', h: colaPais.shift() });
+      if (colaSigue.length && !perfilFrenado) tareas.push({ tipo: 's', h: tomarDeCola(colaSigue) });
+      else if (hayPais && colaPais.length) tareas.push({ tipo: 'p', h: tomarDeCola(colaPais) });
       else if (perfilFrenado || !colaPerfil.length) break;
       else {
         const h = colaPerfil.shift();
@@ -1909,6 +1945,7 @@
 
     const handle = autorDe(article);
     if (!handle || handle === miHandle) return null;
+    enPantalla.add(handle);
 
     const pais = leerPais(handle);
     if (pais === undefined) encolarPais(handle);
@@ -2190,6 +2227,7 @@
 
   function escanearSinProteger() {
     diag.escaneos++;
+    enPantalla = new Set();
     resolverMiHandle().catch((e) => anotarError('mi usuario', e));
     const principal = postPrincipal();
     aprenderVague(principal);
@@ -2371,6 +2409,8 @@
       ['', `Consultas en esta sesión: ${estado.consultas}`],
       ['', `Cuentas guardadas: ${Object.keys(cache).length}`],
       ['', `En cola: ${colaPais.length + colaSigue.length}`],
+      ['', cupo.p ? `Cupo de X para países: quedan ${Math.max(0, cupo.p.quedan)} de ${cupo.p.limite}, se renueva a las ${hora(cupo.p.renueva)}`
+        : 'Cupo de X para países: todavía sin datos'],
       ['', !urlBase() ? 'Base compartida: sin configurar'
         : !base.clave ? 'Base compartida: falta la clave (botón de abajo)'
         : `Base compartida: ${base.error ? 'con problemas' : 'conectada'} · bajadas ${base.bajadas} · subidas ${base.subidas}` +
