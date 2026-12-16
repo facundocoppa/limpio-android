@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.14
+// @version      2.15
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -966,15 +966,21 @@
     return st ? st.includes('following') : null;
   }
 
-  let frenos429 = 0;
-  let ultimo429 = 0;
+  // X limita cada tipo de consulta por separado: un freno en perfiles no detiene los países
+  const frenos = { p: { n: 0, ultimo: 0 }, s: { n: 0, ultimo: 0 } };
   function fallo(r, msg, tipo) {
     if (r && r.status === 429) {
-      frenos429 = Date.now() - ultimo429 < 20 * 60000 ? frenos429 + 1 : 1;
-      ultimo429 = Date.now();
-      const min = Math.min(15, 2 * Math.pow(2, frenos429 - 1));
-      estado.error = `X pidió bajar el ritmo (429); el script espera ${min} min y sigue solo`;
-      esperarHasta = Date.now() + min * 60000;
+      const f = frenos[tipo === 's' ? 's' : 'p'];
+      f.n = Date.now() - f.ultimo < 20 * 60000 ? f.n + 1 : 1;
+      f.ultimo = Date.now();
+      const min = Math.min(15, 2 * Math.pow(2, f.n - 1));
+      if (tipo === 's') {
+        esperarPerfilHasta = Date.now() + min * 60000;
+        estado.error = `X frenó las consultas de perfil (429); siguen los países y vuelven en ${min} min`;
+      } else {
+        esperarHasta = Date.now() + min * 60000;
+        estado.error = `X pidió bajar el ritmo con los países (429); el script espera ${min} min y sigue solo`;
+      }
       return { reintentar: true, sinContar: true };
     }
     estado.error = msg;
@@ -1065,8 +1071,8 @@
     });
     let r;
     try { r = await pedir(`/i/api/graphql/${id}/UserByScreenName?${params}`, token); }
-    catch (e) { return fallo(null, 'Error de red: ' + (e && e.message || e)); }
-    if (r.status === 429) return fallo(r);
+    catch (e) { return fallo(null, 'Error de red: ' + (e && e.message || e), 's'); }
+    if (r.status === 429) return fallo(r, '', 's');
     const body = await r.json().catch(() => null);
     if (!r.ok) {
       const msg = body && body.errors && body.errors[0] && body.errors[0].message || '';
