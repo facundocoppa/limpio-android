@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -27,6 +28,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +36,8 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.json.JSONObject;
 
 /**
  * Una "app" = una web abierta en pantalla completa con su userscript inyectado
@@ -81,6 +85,8 @@ public abstract class WebActivity extends Activity {
             WebViewCompat.addDocumentStartJavaScript(web, script, origenes());
             inyeccionTemprana = true;
         }
+
+        web.addJavascriptInterface(new Puente(), "LimpioNativo");
 
         chrome = new Chrome();
         web.setWebViewClient(new Cliente());
@@ -280,6 +286,55 @@ public abstract class WebActivity extends Activity {
             if (!inyeccionTemprana && origenPermitido(url)) vista.evaluateJavascript(script, null);
             CookieManager.getInstance().flush();
         }
+    }
+
+    // ---------- Puente para la base compartida ----------
+    // X no deja que la página se conecte a otros sitios; el script le pide a la app que
+    // haga el pedido. Solo se permiten direcciones https de workers.dev (la base propia).
+
+    private class Puente {
+        @JavascriptInterface
+        public void pedir(String id, String metodo, String url, String cuerpo, String clave) {
+            Uri u = Uri.parse(url == null ? "" : url);
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+            boolean permitido = "https".equals(u.getScheme()) && host.endsWith(".workers.dev")
+                    && ("GET".equals(metodo) || "POST".equals(metodo));
+            if (!permitido) {
+                responder(id, -1, "dirección no permitida");
+                return;
+            }
+            new Thread(() -> {
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setRequestMethod(metodo);
+                    c.setConnectTimeout(10000);
+                    c.setReadTimeout(15000);
+                    c.setUseCaches(false);
+                    c.setRequestProperty("x-limpio-clave", clave == null ? "" : clave);
+                    c.setRequestProperty("content-type", "application/json");
+                    if ("POST".equals(metodo) && cuerpo != null) {
+                        c.setDoOutput(true);
+                        try (OutputStream out = c.getOutputStream()) {
+                            out.write(cuerpo.getBytes(StandardCharsets.UTF_8));
+                        }
+                    }
+                    int estado = c.getResponseCode();
+                    InputStream in = estado >= 400 ? c.getErrorStream() : c.getInputStream();
+                    responder(id, estado, in == null ? "" : leer(in));
+                } catch (Exception e) {
+                    responder(id, -1, "sin conexión con la base");
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+            }).start();
+        }
+    }
+
+    private void responder(String id, int estado, String texto) {
+        final String js = "window.__limpioRespuestaNativa && window.__limpioRespuestaNativa("
+                + JSONObject.quote(id == null ? "" : id) + "," + estado + "," + JSONObject.quote(texto) + ")";
+        runOnUiThread(() -> web.evaluateJavascript(js, null));
     }
 
     // ---------- Subir fotos y video en pantalla completa ----------

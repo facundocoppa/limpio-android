@@ -36,3 +36,17 @@ con número de versión mayor. Se instala encima de la anterior sin perder la se
   Solo usa la copia bajada si su `@version` es mayor que la del script que viene adentro.
 - La configuración del filtro de X (países, spoilers, etc.) se ajusta desde el panel del
   propio script, igual que en el iPhone.
+
+## Base compartida de cuentas (X)
+
+`base/` es un Worker de Cloudflare con una base D1. Ahí cada dispositivo sube los datos
+**públicos** que averigua de cada cuenta de X (país, fecha de creación, cambios de @), y los
+demás los bajan en vez de consultar a X. No se sube a quién sigue cada uno ni las permitidas.
+
+Se publica sola con `.github/workflows/base.yml` cuando el repo tiene estos secretos
+(Settings → Secrets and variables → Actions):
+
+- `CLOUDFLARE_API_TOKEN`: token de Cloudflare con permisos de Workers Scripts (editar) y D1 (editar).
+- `CLOUDFLARE_ACCOUNT_ID`: el ID de la cuenta de Cloudflare.
+- `LIMPIO_CLAVE`: una clave inventada. Es la misma que después se carga en el panel de X limpio
+  de cada dispositivo ("Cargar la clave de la base compartida").

@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.12
+// @version      2.13
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
 // @inject-into  content
 // @noframes
-// @grant        none
+// @grant        GM.xmlHttpRequest
+// @grant        GM_xmlhttpRequest
+// @connect      workers.dev
 // @namespace    facundocoppa/limpio
 // @downloadURL  https://raw.githubusercontent.com/facundocoppa/limpio-android/main/app/src/main/assets/x-limpio.user.js
 // @updateURL    https://raw.githubusercontent.com/facundocoppa/limpio-android/main/app/src/main/assets/x-limpio.user.js
@@ -21,6 +23,7 @@
   // =====================================================================
   const OPCIONES = {
     miUsuario: '',                      // tu @ de X (opcional: el script lo detecta solo; ej.: 'facucoppa')
+    baseCompartida: '',                 // dirección de la base compartida de cuentas (la clave se carga en el panel)
     ocultarAnuncios: true,
     filtrarPorPais: true,
     excepcionCuentasQueSigo: true,      // nunca ocultar por país a quien seguís
@@ -1218,15 +1221,166 @@
   const encolarSigue = (h) => encolar(colaSigue, enColaSigue, h);
   const encolarPerfil = (h) => { if (!enColaSigue.has(h)) encolar(colaPerfil, enColaPerfil, h); };
 
+  // ---------- Base compartida de cuentas ----------
+  // Guarda en un servidor propio (Cloudflare) los datos públicos de cada cuenta: país,
+  // fecha de creación y cambios de @. Así lo que averigua un dispositivo les sirve a los
+  // demás y se le consulta mucho menos a X. A quién seguís y tus permitidas no se suben.
+  const CAMPOS_PUBLICOS = ['p', 'pt', 'c', 'n', 'nl', 'via', 'vpn'];
+  const base = {
+    clave: '', subidas: 0, bajadas: 0, error: '', hasta: 0, ocupada: false,
+    ultimaSubida: 0, preguntadas: new Set(), pendientes: new Map()
+  };
+  try { base.clave = localStorage.getItem('xLimpioClaveBase') || ''; } catch (_) { /* sin almacenamiento */ }
+  function urlBase() {
+    let u = '';
+    try { u = localStorage.getItem('xLimpioUrlBase') || ''; } catch (_) { /* sin almacenamiento */ }
+    return (u || OPCIONES.baseCompartida || '').replace(/\/+$/, '');
+  }
+  const baseActiva = () => !!(urlBase() && base.clave);
+  const baseDisponible = () => baseActiva() && !base.error && Date.now() >= base.hasta;
+
+  function soloPublicos(e) {
+    const d = {};
+    for (const k of CAMPOS_PUBLICOS) if (e && e[k] !== undefined) d[k] = e[k];
+    return d;
+  }
+
+  // Datos que vienen de afuera: solo los tipos esperados
+  function datoDeBase(e) {
+    if (!e || typeof e !== 'object' || typeof e.pt !== 'number' || !(e.pt > 0) || e.pt > Date.now() + 86400000) return null;
+    const d = { p: typeof e.p === 'string' ? e.p.slice(0, 60) : '', pt: e.pt, v: 3 };
+    for (const k of ['c', 'n', 'nl']) if (typeof e[k] === 'number' && Number.isFinite(e[k])) d[k] = e[k];
+    if (typeof e.via === 'string') d.via = e.via.slice(0, 80);
+    if (typeof e.vpn === 'boolean') d.vpn = e.vpn;
+    return d;
+  }
+
+  // X no deja que la página hable con otros sitios, así que se usa lo que haya:
+  // Tampermonkey o Userscripts (GM), el puente de la app de Android o, por último, fetch.
+  const respuestasNativas = new Map();
+  try {
+    window.__limpioRespuestaNativa = (id, status, texto) => {
+      const p = respuestasNativas.get(id);
+      if (!p) return;
+      respuestasNativas.delete(id);
+      if (status < 0) p.reject(new Error(texto || 'sin conexión con la base'));
+      else p.resolve({ status, texto });
+    };
+  } catch (_) { /* sin acceso a window */ }
+
+  function pedirBase(metodo, ruta, cuerpo) {
+    const url = urlBase() + ruta;
+    const cabeceras = { 'x-limpio-clave': base.clave, 'content-type': 'application/json' };
+    const datos = cuerpo ? JSON.stringify(cuerpo) : undefined;
+    return new Promise((resolve, reject) => {
+      let gm = null;
+      try {
+        /* global GM, GM_xmlhttpRequest */
+        if (typeof GM !== 'undefined' && GM && typeof GM.xmlHttpRequest === 'function') gm = GM.xmlHttpRequest.bind(GM);
+        else if (typeof GM_xmlhttpRequest === 'function') gm = GM_xmlhttpRequest;
+      } catch (_) { gm = null; }
+      if (gm) {
+        try {
+          gm({
+            method: metodo, url, headers: cabeceras, data: datos, timeout: 15000,
+            onload: (r) => resolve({ status: r.status, texto: r.responseText != null ? r.responseText : r.response }),
+            onerror: () => reject(new Error('sin conexión con la base')),
+            ontimeout: () => reject(new Error('la base no respondió'))
+          });
+          return;
+        } catch (_) { /* probar otro camino */ }
+      }
+      const nativo = window.LimpioNativo;
+      if (nativo && typeof nativo.pedir === 'function') {
+        const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+        respuestasNativas.set(id, { resolve, reject });
+        setTimeout(() => { if (respuestasNativas.delete(id)) reject(new Error('la base no respondió')); }, 20000);
+        nativo.pedir(id, metodo, url, datos || '', base.clave);
+        return;
+      }
+      fetch(url, { method: metodo, headers: cabeceras, body: datos, credentials: 'omit' })
+        .then(async (r) => resolve({ status: r.status, texto: await r.text() }), reject);
+    });
+  }
+
+  function errorBase(status) {
+    if (status === 401) {
+      base.error = 'La clave de la base compartida no es correcta';
+      base.hasta = Date.now() + 10 * 60000;
+    } else {
+      base.error = 'La base compartida respondió ' + status;
+      base.hasta = Date.now() + 60000;
+    }
+  }
+
+  function sacarDeColaPais(h) {
+    const i = colaPais.indexOf(h);
+    if (i >= 0) colaPais.splice(i, 1);
+    enColaPais.delete(h);
+    intentos.delete('p:' + h);
+  }
+
+  async function sincronizarBase() {
+    if (!baseActiva() || base.ocupada) return;
+    if (Date.now() < base.hasta) return;
+    if (base.error && Date.now() >= base.hasta) base.error = ''; // reintentar después del freno
+    const subir = (base.pendientes.size >= 20 || (base.pendientes.size && Date.now() - base.ultimaSubida > 20000))
+      ? [...base.pendientes.entries()].slice(0, 200) : [];
+    const faltan = colaPais.filter((h) => !base.preguntadas.has(h)).slice(0, 80);
+    if (!subir.length && !faltan.length) return;
+    base.ocupada = true;
+    try {
+      if (subir.length) {
+        base.ultimaSubida = Date.now();
+        const r = await pedirBase('POST', '/cuentas', { cuentas: Object.fromEntries(subir) });
+        if (r.status !== 200) return errorBase(r.status);
+        for (const [h, e] of subir) if (base.pendientes.get(h) === e) base.pendientes.delete(h);
+        base.subidas += subir.length;
+      }
+      if (faltan.length) {
+        faltan.forEach((h) => base.preguntadas.add(h));
+        const r = await pedirBase('GET', '/cuentas?h=' + encodeURIComponent(faltan.join(',')));
+        if (r.status !== 200) {
+          faltan.forEach((h) => base.preguntadas.delete(h));
+          return errorBase(r.status);
+        }
+        let cuerpo = null;
+        try { cuerpo = JSON.parse(r.texto || '{}'); } catch (_) { cuerpo = null; }
+        let nuevas = 0;
+        for (const [h, e] of Object.entries((cuerpo && cuerpo.cuentas) || {})) {
+          const d = datoDeBase(e);
+          if (!d) continue;
+          const actual = cache[h];
+          if (actual && actual.v === 3 && typeof actual.pt === 'number' && actual.pt >= d.pt) continue;
+          guardar(h, d);
+          if (leerPais(h) !== undefined) { sacarDeColaPais(h); nuevas++; }
+        }
+        base.bajadas += nuevas;
+        if (nuevas) programarEscaneo();
+      }
+      base.error = '';
+    } catch (e) {
+      base.error = 'Base compartida: ' + ((e && e.message) || e);
+      base.hasta = Date.now() + 60000;
+    } finally {
+      base.ocupada = false;
+    }
+  }
+
   async function bombear() {
     if (consultando || Date.now() < esperarHasta) return;
     const tareas = [];
     // Prioridad: lo que decide si algo se oculta, después el país, y por último los perfiles para avisos
     const perfilFrenado = Date.now() < esperarPerfilHasta;
+    // Si hay cuentas que la base compartida todavía no contestó, primero se le pregunta a ella
+    const esperarBase = baseDisponible() && colaPais.some((h) => !base.preguntadas.has(h));
+    if (esperarBase) sincronizarBase();
+    const hayPais = colaPais.length && !esperarBase;
     while (tareas.length < CONSULTAS_POR_TANDA &&
-           ((!perfilFrenado && (colaSigue.length || colaPerfil.length)) || colaPais.length)) {
+           ((!perfilFrenado && (colaSigue.length || colaPerfil.length)) || (colaPais.length && !esperarBase))) {
       if (colaSigue.length && !perfilFrenado) tareas.push({ tipo: 's', h: colaSigue.shift() });
-      else if (colaPais.length) tareas.push({ tipo: 'p', h: colaPais.shift() });
+      else if (hayPais && colaPais.length) tareas.push({ tipo: 'p', h: colaPais.shift() });
+      else if (perfilFrenado || !colaPerfil.length) break;
       else {
         const h = colaPerfil.shift();
         enColaPerfil.delete(h);
@@ -1250,6 +1404,7 @@
             ? Object.assign({ p: res.valor || '', pt: Date.now(), v: 3 }, res.meta)
             : { s: res.valor.s, loc: res.valor.loc, nm: res.valor.nm, bd: res.valor.bd,
                 pc: res.valor.pc, cr: res.valor.cr, st: Date.now() });
+          if (tipo === 'p' && baseActiva()) base.pendientes.set(h, soloPublicos(cache[h]));
           return;
         }
         const n = (intentos.get(clave) || 0) + (res.sinContar ? 0 : 1);
@@ -2144,9 +2299,14 @@
       ['', `Módulos de relleno ocultos: ${estado.modulos}`],
       ['', `Consultas en esta sesión: ${estado.consultas}`],
       ['', `Cuentas guardadas: ${Object.keys(cache).length}`],
-      ['', `En cola: ${colaPais.length + colaSigue.length}`]
+      ['', `En cola: ${colaPais.length + colaSigue.length}`],
+      ['', !urlBase() ? 'Base compartida: sin configurar'
+        : !base.clave ? 'Base compartida: falta la clave (botón de abajo)'
+        : `Base compartida: ${base.error ? 'con problemas' : 'conectada'} · bajadas ${base.bajadas} · subidas ${base.subidas}` +
+          (base.pendientes.size ? ` · por subir ${base.pendientes.size}` : '')]
     ];
     if (estado.error) lineas.push(['err', `Último error: ${estado.error}`]);
+    if (base.error) lineas.push(['err', base.error]);
     for (const [cls, texto] of lineas) {
       const p = document.createElement('p');
       if (cls) p.className = cls;
@@ -2256,6 +2416,29 @@
     });
     caja.appendChild(importar);
 
+    // Clave de la base compartida (la misma en todos los dispositivos que comparten)
+    if (urlBase()) {
+      const claveBtn = document.createElement('button');
+      claveBtn.type = 'button';
+      claveBtn.className = 'secundario';
+      claveBtn.textContent = base.clave ? 'Cambiar la clave de la base compartida' : 'Cargar la clave de la base compartida';
+      claveBtn.addEventListener('click', () => {
+        const nueva = window.prompt('Clave de la base compartida (la misma en todos los dispositivos). Vacío para desconectar:', '');
+        if (nueva === null) return;
+        base.clave = nueva.trim();
+        try {
+          if (base.clave) localStorage.setItem('xLimpioClaveBase', base.clave);
+          else localStorage.removeItem('xLimpioClaveBase');
+        } catch (_) { /* sin almacenamiento */ }
+        base.error = '';
+        base.hasta = 0;
+        base.preguntadas.clear();
+        panel.remove();
+        sincronizarBase();
+      });
+      caja.appendChild(claveBtn);
+    }
+
     const spoilers = document.createElement('button');
     spoilers.type = 'button';
     spoilers.className = 'secundario';
@@ -2293,6 +2476,7 @@
     setInterval(() => {
       montar();
       bombear();
+      sincronizarBase();
       if (location.href !== ultimaUrl) { ultimaUrl = location.href; programarEscaneo(); }
       actualizarBoton();
     }, INTERVALO_CONSULTAS);
