@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.22
+// @version      2.23
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -1732,6 +1732,15 @@
   }
 
   const cacheAnuncios = new Map();
+  const RE_HORA = /^(\d+\s?(s|m|h|d|min|seg|hs?)|now|ahora|\d{1,2}\s+[a-z]{3,}\.?(\s+\d{4})?|[a-z]{3,}\.?\s+\d{1,2}(,\s*\d{4})?)$/i;
+  function tieneHora(article) {
+    if (propios(article, 'time').length) return true;
+    for (const a of propios(article, 'a[href*="/status/"]')) {
+      if (/-time$/.test(a.id || '')) return true;
+      if (RE_HORA.test((a.textContent || '').trim())) return true;
+    }
+    return false;
+  }
   const RE_ANUNCIO_DE = /^(ad|anuncio|publicidad|promocionado|patrocinado|promoted|sponsored)\s+(from|de|por|by)\b/;
   function esAnuncio(article, clave) {
     if (article.closest('[data-key^="promoted"], [data-key*="promoted-tweet"]')) return true;
@@ -1747,6 +1756,11 @@
       if (t.length <= 20 && ETIQUETAS_ANUNCIO_EXACTAS.includes(t)) { res = true; break; }
       // En el celular X pone "Ad from banco.com.ar" debajo del anuncio
       if (RE_ANUNCIO_DE.test(t) || (el && RE_ANUNCIO_DE.test(normalizar(el.textContent || '').slice(0, 120)))) { res = true; break; }
+    }
+    // En el celular los anuncios no tienen la hora ("· 3h") al lado del nombre; los posts sí
+    if (!res && !/\/status\//.test(location.pathname) && esPostPrincipal(article) &&
+        nombreDe(article) && propios(article, '[data-engagement-action], [role="group"]').length && !tieneHora(article)) {
+      res = true;
     }
     // Solo se recuerda cuando el post ya cargó su texto o su usuario
     if (res || nombreDe(article)) cacheAnuncios.set(clave, res);
@@ -2257,6 +2271,7 @@
     aprenderVague(principal);
     const celdas = listarCeldas();
     celdasActuales = celdas;
+    principalActual = principal;
     diag.celdas = celdas.length;
     diag.articulosSueltos = document.querySelectorAll('article').length;
     let posts = 0, conAutor = 0;
@@ -2286,6 +2301,27 @@
   }
 
   let programado = false;
+  // Los posts nuevos se evalúan apenas X los agrega, antes de que los mida y los dibuje:
+  // así un post oculto no deja un hueco negro ni hace saltar la lista (sobre todo en el iPhone)
+  let principalActual = null;
+  function alAgregar(mutaciones) {
+    const nuevas = new Set();
+    for (const m of mutaciones) {
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.closest('#x-limpio-panel, #x-limpio-boton, .x-limpio-pliegue, [data-x-limpio-bandera]')) continue;
+        const arts = n.matches('article') ? [n] : n.querySelectorAll('article');
+        for (const a of arts) {
+          try { if (esPostPrincipal(a)) nuevas.add(celdaDe(a)); } catch (_) { /* sigue */ }
+        }
+      }
+    }
+    for (const c of nuevas) {
+      try { if (c && c.isConnected) evaluarCelda(c, principalActual); } catch (e) { anotarError('post', e); }
+    }
+    programarEscaneo();
+  }
+
   function programarEscaneo() {
     if (programado) return;
     programado = true;
@@ -2607,7 +2643,7 @@
   function iniciar() {
     montar();
     escanear();
-    new MutationObserver(programarEscaneo).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(alAgregar).observe(document.body, { childList: true, subtree: true });
     setInterval(() => {
       montar();
       bombear();
