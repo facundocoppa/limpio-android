@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.20
+// @version      2.21
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -2092,7 +2092,10 @@
 
     // Si cambiaría de visible a oculto (o al revés) un post que ya pasaste, no se toca
     const nuevoEstado = motivo ? (PLEGADOS[motivo] ? 'plegado' : motivo) : null;
-    if (celda.getAttribute(ATTR) !== nuevoEstado && yaPasado(celda)) return;
+    // Solo cuenta si ese mismo post ya se te mostró antes (los nuevos, como los anuncios, se ocultan siempre)
+    const yaMostrado = celda.getAttribute('data-x-limpio-mostrado') === clave;
+    if (celda.getAttribute(ATTR) !== nuevoEstado && yaMostrado && yaPasado(celda)) return;
+    if (!motivo) celda.setAttribute('data-x-limpio-mostrado', clave);
 
     let pliegue = celda.querySelector(':scope > .x-limpio-pliegue');
     if (pliegue && (!PLEGADOS[motivo] || pliegue.getAttribute('data-clave') !== clave)) { pliegue.remove(); pliegue = null; }
@@ -2238,7 +2241,10 @@
   // Cambiar el alto de un post que está por encima de lo que estás leyendo hace saltar la
   // pantalla (sobre todo en Safari, con la lista virtual de X). Si la decisión llega tarde
   // para un post que ya pasaste, se deja como está; si volvés a subir, se aplica ahí.
-  const yaPasado = (celda) => celda.getBoundingClientRect().top < 0;
+  const yaPasado = (celda) => {
+    const r = celda.getBoundingClientRect();
+    return r.height > 0 && r.bottom <= 0; // entero por encima de la pantalla
+  };
 
   function escanearSinProteger() {
     diag.escaneos++;
