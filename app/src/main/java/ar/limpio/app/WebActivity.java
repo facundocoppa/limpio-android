@@ -57,6 +57,12 @@ public abstract class WebActivity extends Activity {
     /** Orígenes donde corre el script (equivale a los @match). */
     protected abstract Set<String> origenes();
 
+    /** Si la página necesita el puente a la base compartida (solo X). */
+    protected boolean usaPuente() { return false; }
+
+    /** Única dirección a la que el puente puede hablar. */
+    private static final String HOST_BASE = "limpio-base.facundocoppa7.workers.dev";
+
     private static final int PEDIDO_ARCHIVO = 41;
     private static final Pattern VERSION = Pattern.compile("@version\\s+([\\d.]+)");
 
@@ -86,7 +92,7 @@ public abstract class WebActivity extends Activity {
             inyeccionTemprana = true;
         }
 
-        web.addJavascriptInterface(new Puente(), "LimpioNativo");
+        if (usaPuente()) web.addJavascriptInterface(new Puente(), "LimpioNativo");
 
         chrome = new Chrome();
         web.setWebViewClient(new Cliente());
@@ -297,7 +303,9 @@ public abstract class WebActivity extends Activity {
         public void pedir(String id, String metodo, String url, String cuerpo, String clave) {
             Uri u = Uri.parse(url == null ? "" : url);
             String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
-            boolean permitido = "https".equals(u.getScheme()) && host.endsWith(".workers.dev")
+            String ruta = u.getPath() == null ? "" : u.getPath();
+            boolean permitido = "https".equals(u.getScheme()) && HOST_BASE.equals(host)
+                    && "/cuentas".equals(ruta)
                     && ("GET".equals(metodo) || "POST".equals(metodo));
             if (!permitido) {
                 responder(id, -1, "dirección no permitida");

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram limpio
 // @description  Saca Reels, Explorar, sugeridos, publicidad (también en historias) y promos de Threads; feed cronológico que se corta al terminar lo nuevo.
-// @version      1.6
+// @version      1.7
 // @match        https://www.instagram.com/*
 // @run-at       document-start
 // @inject-into  content
@@ -14,6 +14,10 @@
 
 (function () {
   'use strict';
+
+  // Una sola copia por página: si quedó otra instalada, esta no hace nada
+  if (!document.dispatchEvent(new CustomEvent('ig-limpio-hay-otro', { cancelable: true }))) return;
+  document.addEventListener('ig-limpio-hay-otro', (e) => e.preventDefault());
 
   // ---------- Ajustes ----------
   const ESPERA_SEG = 30;   // segundos de espera antes de poder desactivar
@@ -42,9 +46,10 @@
   const MARCAS_SUGERIDO = [
     'sugerencias para ti', 'sugerido para ti', 'sugeridos para ti',
     'publicaciones sugeridas', 'reels sugeridos', 'te podría gustar',
-    'suggested for you', 'suggested posts', 'suggested reels',
-    'publicidad', 'patrocinado', 'sponsored'
+    'suggested for you', 'suggested posts', 'suggested reels'
   ];
+  // Estas solo cuentan si el texto es exactamente eso (no "Publicidad de mi local..." en un comentario)
+  const MARCAS_PUBLICIDAD_EXACTAS = ['publicidad', 'patrocinado', 'sponsored', 'ad'];
   // Textos del aviso "ya viste todo": lo que viene después es sugerido
   const MARCAS_AL_DIA = [
     'ya viste todo', 'estás al día',
@@ -233,7 +238,7 @@
     for (const art of articulos) {
       if (art.getAttribute(ATTR) === 'oculto') continue;
       recorrerTextosCortos(art, (t) => {
-        if (coincide(t, MARCAS_SUGERIDO)) { ocultar(art); return false; }
+        if (coincide(t, MARCAS_SUGERIDO) || MARCAS_PUBLICIDAD_EXACTAS.includes(t)) { ocultar(art); return false; }
       });
     }
 
@@ -405,7 +410,9 @@
     recorrerTextosCortos(document.body, (t, nodo) => {
       if (MARCAS_ANUNCIO_HISTORIA.includes(t)) {
         const el = nodo.parentElement;
-        if (el && !el.closest('#ig-limpio-modal, #ig-limpio-boton') && el.getClientRects().length) {
+        // La etiqueta de anuncio está arriba, junto al nombre; un sticker en el medio no cuenta
+        const r = el && el.getBoundingClientRect();
+        if (el && !el.closest('#ig-limpio-modal, #ig-limpio-boton') && r && r.height > 0 && r.top < 150) {
           esAnuncio = true;
           return false;
         }
@@ -415,10 +422,7 @@
     ultimoSalto = Date.now();
     const siguiente = document.querySelector(
       '[aria-label="Siguiente"], [aria-label="Next"], button[aria-label*="iguiente"], [role="button"][aria-label*="Next"]');
-    if (siguiente) { siguiente.click(); return; }
-    // Sin botón visible: tocar el lado derecho de la historia
-    const el = document.elementFromPoint(window.innerWidth * 0.9, window.innerHeight * 0.5);
-    if (el) el.click();
+    if (siguiente) siguiente.click();
   }
 
   // ---------- Likes y reproducciones ----------

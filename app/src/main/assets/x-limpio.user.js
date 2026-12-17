@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.27
+// @version      2.28
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -127,7 +127,7 @@
   const ALARMISMO = [
     /\bdifund(an|ir|amos|ilo|anlo|elo)\b/, /\bque se sepa\b/, /\bcompart(an|anlo|elo) antes de que (lo )?(borren|bajen|censuren)\b/,
     /\blo que (los medios|la tele|la television|nadie) no (te |les |nos )?(muestra|muestran|dice|dicen|cuenta|cuentan)\b/,
-    /\bnadie (habla|dice nada|lo dice|lo muestra)\b/, /\bse filtro\b/, /\b(no|nunca) lo vas a ver en (la tele|los medios|tn|c5n|la nacion|clarin)\b/,
+    /\bnadie (habla|dice nada|lo dice|lo muestra)\b/, /\b(no|nunca) lo vas a ver en (la tele|los medios|tn|c5n|la nacion|clarin)\b/,
     /\b(viralicen|viralizalo|que se haga viral)\b/
   ];
   const VAGUE_POSTING = [
@@ -439,10 +439,11 @@
     const art = principal.querySelector('article');
     const autor = art && autorDe(art);
     if (!autor || (cache[autor] && cache[autor].vg && Date.now() - cache[autor].vg < 3600 * 1000)) return;
+    let senales = 0;
     for (const celda of celdasActuales) {
       if (celda === principal || !(principal.compareDocumentPosition(celda) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
       const a = articuloDe(celda);
-      if (a && RE_LLAMAN_VAGUE.test(textoDelPost(a))) {
+      if (a && RE_LLAMAN_VAGUE.test(textoDelPost(a)) && ++senales >= 2) {
         guardar(autor, { vg: Date.now() });
         estado.vagueAprendidas++;
         return;
@@ -1069,7 +1070,7 @@
     if (lookupMuerto) return null;
     let r;
     try { r = await pedir(`/i/api/1.1/users/lookup.json?screen_name=${encodeURIComponent(handle)}`, token); }
-    catch (e) { return fallo(null, 'Error de red: ' + (e && e.message || e)); }
+    catch (e) { return fallo(null, 'Error de red: ' + (e && e.message || e), 's'); }
     if ([400, 401, 403, 404, 410].includes(r.status)) { lookupMuerto = true; return null; }
     if (!r.ok) return fallo(r, 'Respuesta HTTP ' + r.status + ' (seguidos)', 's');
     const users = await r.json().catch(() => []);
@@ -1261,8 +1262,10 @@
   }
   // Cuentas que están en pantalla ahora (se rearma en cada escaneo): van primero
   let enPantalla = new Set();
-  function tomarDeCola(cola) {
-    const i = cola.findIndex((h) => enPantalla.has(h));
+  function tomarDeCola(cola, apta) {
+    const ok = apta || (() => true);
+    let i = cola.findIndex((h) => ok(h) && enPantalla.has(h));
+    if (i < 0) i = cola.findIndex(ok);
     return i >= 0 ? cola.splice(i, 1)[0] : cola.shift();
   }
   const colaPerfil = [];
@@ -1418,18 +1421,21 @@
   }
 
   async function bombear() {
-    if (consultando || Date.now() < esperarHasta) return;
+    if (consultando) return;
+    const paisFrenado = Date.now() < esperarHasta;
     const tareas = [];
     // Prioridad: lo que decide si algo se oculta, después el país, y por último los perfiles para avisos
     const perfilFrenado = Date.now() < esperarPerfilHasta;
     // Si hay cuentas que la base compartida todavía no contestó, primero se le pregunta a ella
-    const esperarBase = baseDisponible() && colaPais.some((h) => !base.preguntadas.has(h));
-    if (esperarBase) sincronizarBase();
-    const hayPais = colaPais.length && !esperarBase;
+    // Con la base disponible, a X solo se le consultan cuentas que la base ya contestó que no tiene
+    const conBase = baseDisponible();
+    if (conBase && colaPais.some((h) => !base.preguntadas.has(h))) sincronizarBase();
+    const listasPais = () => !paisFrenado && colaPais.some((h) => !conBase || base.preguntadas.has(h));
+    const hayPais = listasPais();
     while (tareas.length < CONSULTAS_POR_TANDA &&
-           ((!perfilFrenado && (colaSigue.length || colaPerfil.length)) || (colaPais.length && !esperarBase))) {
+           ((!perfilFrenado && (colaSigue.length || colaPerfil.length)) || (hayPais && listasPais()))) {
       if (colaSigue.length && !perfilFrenado) tareas.push({ tipo: 's', h: tomarDeCola(colaSigue) });
-      else if (hayPais && colaPais.length) tareas.push({ tipo: 'p', h: tomarDeCola(colaPais) });
+      else if (hayPais && listasPais()) tareas.push({ tipo: 'p', h: tomarDeCola(colaPais, conBase ? (h) => base.preguntadas.has(h) : null) });
       else if (perfilFrenado || !colaPerfil.length) break;
       else {
         const h = colaPerfil.shift();
@@ -1461,7 +1467,7 @@
         if (n >= MAX_INTENTOS) {
           set.delete(h);
           intentos.delete(clave);
-          guardar(h, tipo === 'p' ? { p: '', pt: Date.now() } : { s: null, st: Date.now() });
+          guardar(h, tipo === 'p' ? { p: '', pt: Date.now(), v: 3 } : { s: null, st: Date.now() });
         } else {
           intentos.set(clave, n);
           cola.push(h);
@@ -1760,7 +1766,7 @@
     // En el celular los anuncios no tienen la hora ("· 3h") al lado del nombre; los posts sí
     if (!res && !/\/status\//.test(location.pathname) && esPostPrincipal(article) &&
         nombreDe(article) && propios(article, '[data-engagement-action], [role="group"]').length && !tieneHora(article)) {
-      res = true;
+      return true; // no se guarda en caché: es una señal más débil
     }
     // Solo se recuerda cuando el post ya cargó su texto o su usuario
     if (res || nombreDe(article)) cacheAnuncios.set(clave, res);
@@ -2122,7 +2128,9 @@
     // La decisión queda guardada y el próximo post de esa cuenta sale ya oculto.
     const nuevoEstado = motivo ? (PLEGADOS[motivo] ? 'plegado' : motivo) : null;
     const yaMostrado = celda.getAttribute('data-x-limpio-mostrado') === clave;
-    if (yaMostrado && nuevoEstado && celda.getAttribute(ATTR) !== nuevoEstado) return;
+    // Excepción: en una conversación, el tilde azul que insiste se oculta aunque ya se haya visto
+    const excepcion = motivo === 'verificado' && /\/status\//.test(location.pathname);
+    if (yaMostrado && nuevoEstado && celda.getAttribute(ATTR) !== nuevoEstado && !excepcion) return;
     // Se marca como mostrado recién cuando el post está completo (autor y botones cargados)
     if (!motivo && autorDe(article) && propios(article, '[data-engagement-action], [role="group"]').length) {
       celda.setAttribute('data-x-limpio-mostrado', clave);
@@ -2626,6 +2634,8 @@
       spoilers.textContent = `Activar modo sin spoilers (${SIN_SPOILERS.horas} h): ${SIN_SPOILERS.temas.map((t) => t.nombre).join(', ')}`;
     }
     spoilers.addEventListener('click', () => {
+      // Acción explícita: se puede plegar lo que ya estaba a la vista
+      document.querySelectorAll('[data-x-limpio-mostrado]').forEach((c) => c.removeAttribute('data-x-limpio-mostrado'));
       setSinSpoilers(!modoSinSpoilers());
       document.querySelectorAll('[data-x-limpio-ver]').forEach((c) => c.removeAttribute('data-x-limpio-ver'));
       panel.remove();

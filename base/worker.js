@@ -11,6 +11,8 @@ const CORS = {
 
 const MAX_LECTURA = 90;    // D1 acepta hasta 100 parámetros por consulta
 const MAX_ESCRITURA = 200;
+const MAX_CUERPO = 100 * 1024;   // bytes
+const TOLERANCIA_RELOJ = 5 * 60000; // un dato no puede venir "del futuro" más que esto
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -32,7 +34,7 @@ function iguales(a, b) {
 export function limpiar(e, ahora = Date.now()) {
   if (!e || typeof e !== 'object') return null;
   const pt = Number(e.pt);
-  if (!Number.isFinite(pt) || pt <= 0 || pt > ahora + 86400000) return null;
+  if (!Number.isFinite(pt) || pt <= 0 || pt > ahora + TOLERANCIA_RELOJ) return null;
   const d = { p: typeof e.p === 'string' ? e.p.slice(0, 60) : '', pt: Math.round(pt), v: 3 };
   for (const k of ['c', 'n', 'nl']) {
     const n = Number(e[k]);
@@ -69,8 +71,13 @@ export default {
     }
 
     if (req.method === 'POST') {
+      const largo = Number(req.headers.get('content-length') || 0);
+      if (largo > MAX_CUERPO) return json({ error: 'muy grande' }, 413);
+      let texto;
+      try { texto = await req.text(); } catch (_) { return json({ error: 'cuerpo' }, 400); }
+      if (texto.length > MAX_CUERPO) return json({ error: 'muy grande' }, 413);
       let cuerpo;
-      try { cuerpo = await req.json(); } catch (_) { return json({ error: 'json' }, 400); }
+      try { cuerpo = JSON.parse(texto); } catch (_) { return json({ error: 'json' }, 400); }
       const entradas = Object.entries((cuerpo && cuerpo.cuentas) || {}).slice(0, MAX_ESCRITURA);
       const consultas = [];
       for (const [h0, e] of entradas) {
@@ -81,7 +88,8 @@ export default {
         consultas.push(env.DB.prepare(
           'INSERT INTO cuentas (handle, datos, pt) VALUES (?1, ?2, ?3) ' +
           'ON CONFLICT(handle) DO UPDATE SET datos = excluded.datos, pt = excluded.pt ' +
-          'WHERE excluded.pt > cuentas.pt'
+          // un país vacío nunca pisa uno conocido
+          "WHERE excluded.pt > cuentas.pt AND (json_extract(excluded.datos, '$.p') != '' OR json_extract(cuentas.datos, '$.p') = '')"
         ).bind(h, JSON.stringify(d), d.pt));
       }
       if (consultas.length) await env.DB.batch(consultas);
