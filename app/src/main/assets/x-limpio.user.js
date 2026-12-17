@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.28
+// @version      2.29
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -29,7 +29,10 @@
   // =====================================================================
   const OPCIONES = {
     miUsuario: '',                      // tu @ de X (opcional: el script lo detecta solo; ej.: 'facucoppa')
-    baseCompartida: 'https://limpio-base.facundocoppa7.workers.dev',                 // dirección de la base compartida de cuentas (la clave se carga en el panel)
+    baseCompartida: 'https://limpio-base.facundocoppa7.workers.dev',
+    // Reglas "en prueba": pliegan con botón para ver en vez de ocultar, y el panel mide cuántas
+    // veces tocaste "ver" o "No ocultar más". Sacá una de la lista cuando confíes en ella.
+    reglasEnPrueba: ['bait', 'vague', 'alarmismo', 'videoia', 'guru'],                 // dirección de la base compartida de cuentas (la clave se carga en el panel)
     ocultarAnuncios: true,
     filtrarPorPais: true,
     excepcionCuentasQueSigo: true,      // nunca ocultar por país a quien seguís
@@ -2122,11 +2125,11 @@
     }
     let motivo = decidir(celda, article, clave, principal);
     // Plegados que ya tocaste para ver
-    if (PLEGADOS[motivo] && celda.getAttribute('data-x-limpio-ver') === clave) motivo = null;
+    if (plegable(motivo) && celda.getAttribute('data-x-limpio-ver') === clave) motivo = null;
 
     // Un post que ya se dibujó a la vista no se oculta después: X dejaría su lugar en negro.
     // La decisión queda guardada y el próximo post de esa cuenta sale ya oculto.
-    const nuevoEstado = motivo ? (PLEGADOS[motivo] ? 'plegado' : motivo) : null;
+    const nuevoEstado = motivo ? (plegable(motivo) ? 'plegado' : motivo) : null;
     const yaMostrado = celda.getAttribute('data-x-limpio-mostrado') === clave;
     // Excepción: en una conversación, el tilde azul que insiste se oculta aunque ya se haya visto
     const excepcion = motivo === 'verificado' && /\/status\//.test(location.pathname);
@@ -2137,24 +2140,27 @@
     }
 
     let pliegue = celda.querySelector(':scope > .x-limpio-pliegue');
-    if (pliegue && (!PLEGADOS[motivo] || pliegue.getAttribute('data-clave') !== clave)) { pliegue.remove(); pliegue = null; }
+    if (pliegue && (!plegable(motivo) || pliegue.getAttribute('data-clave') !== clave)) { pliegue.remove(); pliegue = null; }
 
     if (motivo) {
-      const valor = PLEGADOS[motivo] ? 'plegado' : motivo;
+      const valor = plegable(motivo) ? 'plegado' : motivo;
       if (celda.getAttribute(ATTR) !== valor) celda.setAttribute(ATTR, valor);
-      if (PLEGADOS[motivo] && !pliegue) {
+      if (plegable(motivo) && !pliegue) {
         pliegue = document.createElement('div');
         pliegue.className = 'x-limpio-pliegue';
         pliegue.setAttribute('data-clave', clave);
-        pliegue.textContent = PLEGADOS[motivo]() + ' · Tocá para ver';
+        pliegue.textContent = etiquetaPliegue(motivo) + ' · Tocá para ver';
+        const motivoPliegue = motivo;
         pliegue.addEventListener('click', (e) => {
           e.preventDefault(); e.stopPropagation();
+          medir(motivoPliegue, 'ver', clave);
           celda.setAttribute('data-x-limpio-ver', clave);
           programarEscaneo();
         }, true);
         celda.insertBefore(pliegue, celda.firstChild);
       }
       contarOculto(motivo, clave);
+      medir(motivo, 'n', clave);
       registrar(motivo, clave, autorDe(article), article);
     } else if (celda.hasAttribute(ATTR)) {
       celda.removeAttribute(ATTR);
@@ -2167,6 +2173,48 @@
         if (sigo) article.setAttribute('data-x-limpio-sigo', ''); else article.removeAttribute('data-x-limpio-sigo');
       }
     }
+  }
+
+  function lineasMedicion() {
+    const filas = Object.entries(medicion.m).filter(([, r]) => r.n > 0).sort((a, b) => b[1].n - a[1].n);
+    if (!filas.length) return [];
+    const desde = new Date(medicion.desde).toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+    return [['', `Medición desde el ${desde} (ocultados · "ver" · "No ocultar más"):`]].concat(filas.map(([m, r]) => {
+      const dudas = r.n ? Math.round(100 * ((r.ver || 0) + (r.no || 0)) / r.n) : 0;
+      return ['', `  ${NOMBRES_MOTIVO[m] || m}${enPrueba(m) ? ' (en prueba)' : ''}: ${r.n} · ${r.ver || 0} · ${r.no || 0}  (${dudas}% con dudas)`];
+    }));
+  }
+
+  // ---------- Reglas en prueba y medición ----------
+  // Una regla "en prueba" pliega (con botón para ver) en vez de ocultar. Para todas las reglas se
+  // cuenta cuántos posts tocó, cuántas veces tocaste "ver" y cuántas "No ocultar más": así se
+  // sabe con datos cuáles se equivocan.
+  const enPrueba = (m) => (OPCIONES.reglasEnPrueba || []).includes(m);
+  const plegable = (m) => !!m && (!!PLEGADOS[m] || enPrueba(m));
+  const etiquetaPliegue = (m) => PLEGADOS[m] ? PLEGADOS[m]() : `${NOMBRES_MOTIVO[m] || m} (regla en prueba)`;
+  const CLAVE_MEDICION = 'xLimpioMedicion';
+  let medicion = null;
+  try { medicion = JSON.parse(localStorage.getItem(CLAVE_MEDICION) || 'null'); } catch (_) { medicion = null; }
+  if (!medicion || typeof medicion !== 'object' || !medicion.m) medicion = { desde: Date.now(), m: {} };
+  // Posts ya contados (guardados, para no volver a contarlos al recargar); se recuerdan los últimos 3000
+  if (!Array.isArray(medicion.k)) medicion.k = [];
+  const medidos = new Set(medicion.k);
+  let timerMedicion = null;
+  function medir(motivo, campo, clave) {
+    if (!motivo) return;
+    if (campo === 'n') {
+      const k = motivo + '|' + clave;
+      if (medidos.has(k)) return;
+      medidos.add(k);
+      medicion.k.push(k);
+      if (medicion.k.length > 3000) medidos.delete(medicion.k.shift());
+    }
+    const r = medicion.m[motivo] || (medicion.m[motivo] = { n: 0, ver: 0, no: 0 });
+    r[campo] = (r[campo] || 0) + 1;
+    clearTimeout(timerMedicion);
+    timerMedicion = setTimeout(() => {
+      try { localStorage.setItem(CLAVE_MEDICION, JSON.stringify(medicion)); } catch (_) { /* sin espacio */ }
+    }, 1500);
   }
 
   let ultimoTemaSpoiler = '';
@@ -2482,6 +2530,7 @@
       ['', `Consultas en esta sesión: ${estado.consultas}`],
       ['', `Cuentas guardadas: ${Object.keys(cache).length}`],
       ['', `En cola: ${colaPais.length + colaSigue.length}`],
+      ...lineasMedicion(),
       ['', cupo.p ? `Cupo de X para países: quedan ${Math.max(0, cupo.p.quedan)} de ${cupo.p.limite}, se renueva a las ${hora(cupo.p.renueva)}`
         : 'Cupo de X para países: todavía sin datos'],
       ['', !urlBase() ? 'Base compartida: sin configurar'
@@ -2523,6 +2572,7 @@
         b.textContent = ya ? `@${item.h} ya no se oculta` : `No ocultar más a @${item.h}`;
         b.disabled = ya;
         b.addEventListener('click', () => {
+          medir(item.m, 'no', item.c);
           permitidas.add(item.h);
           guardarPermitidas();
           b.textContent = `@${item.h} ya no se oculta`;
@@ -2599,6 +2649,18 @@
       programarEscaneo();
     });
     caja.appendChild(importar);
+
+    const reiniciar = document.createElement('button');
+    reiniciar.type = 'button';
+    reiniciar.className = 'secundario';
+    reiniciar.textContent = 'Reiniciar la medición';
+    reiniciar.addEventListener('click', () => {
+      medicion = { desde: Date.now(), m: {}, k: [] };
+      medidos.clear();
+      try { localStorage.setItem(CLAVE_MEDICION, JSON.stringify(medicion)); } catch (_) { /* sin espacio */ }
+      panel.remove();
+    });
+    caja.appendChild(reiniciar);
 
     // Clave de la base compartida (la misma en todos los dispositivos que comparten)
     if (urlBase()) {
