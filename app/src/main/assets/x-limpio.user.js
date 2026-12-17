@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.26
+// @version      2.27
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -1915,6 +1915,8 @@
   const DIA = 24 * 3600 * 1000;
   let insistentes = {};                // @ -> { conversación: fecha }
   try { insistentes = JSON.parse(localStorage.getItem(CLAVE_INSISTENTES) || '{}') || {}; } catch (_) { insistentes = {}; }
+  let marcadosEnPost = {};             // 'conversación|@' -> fecha
+  try { marcadosEnPost = JSON.parse(localStorage.getItem('xLimpioInsistentesPost') || '{}') || {}; } catch (_) { marcadosEnPost = {}; }
   let timerInsistentes = null;
   function guardarInsistentes() {
     clearTimeout(timerInsistentes);
@@ -1924,7 +1926,11 @@
         for (const [c, t] of Object.entries(insistentes[h])) if (t < desde) delete insistentes[h][c];
         if (!Object.keys(insistentes[h]).length) delete insistentes[h];
       }
-      try { localStorage.setItem(CLAVE_INSISTENTES, JSON.stringify(insistentes)); } catch (_) { /* sin espacio */ }
+      for (const [k, t] of Object.entries(marcadosEnPost)) if (t < desde) delete marcadosEnPost[k];
+      try {
+        localStorage.setItem(CLAVE_INSISTENTES, JSON.stringify(insistentes));
+        localStorage.setItem('xLimpioInsistentesPost', JSON.stringify(marcadosEnPost));
+      } catch (_) { /* sin espacio */ }
     }, 2000);
   }
   function idConversacion(principal) {
@@ -1950,9 +1956,14 @@
     if (!posts) { posts = new Set(); porHandle.set(handle, posts); }
     if (!posts.has(clave)) {
       posts.add(clave);
-      // Al pasar el límite se vuelven a revisar las respuestas que ya se habían mostrado
-      if (posts.size === OPCIONES.maxRespuestasVerificadoPorPost + 1) programarEscaneo();
+      // Al pasar el límite queda marcado en esa conversación (guardado): de ahí en más sale oculto
+      if (posts.size > OPCIONES.maxRespuestasVerificadoPorPost && !marcadosEnPost[conv + '|' + handle]) {
+        marcadosEnPost[conv + '|' + handle] = Date.now();
+        guardarInsistentes();
+        programarEscaneo();
+      }
     }
+    if (marcadosEnPost[conv + '|' + handle]) return Infinity;
     const reg = insistentes[handle] || (insistentes[handle] = {});
     if (!reg[conv]) {
       reg[conv] = Date.now();
@@ -2107,12 +2118,15 @@
     // Plegados que ya tocaste para ver
     if (PLEGADOS[motivo] && celda.getAttribute('data-x-limpio-ver') === clave) motivo = null;
 
-    // Si cambiaría de visible a oculto (o al revés) un post que ya pasaste, no se toca
+    // Un post que ya se dibujó a la vista no se oculta después: X dejaría su lugar en negro.
+    // La decisión queda guardada y el próximo post de esa cuenta sale ya oculto.
     const nuevoEstado = motivo ? (PLEGADOS[motivo] ? 'plegado' : motivo) : null;
-    // Los posts nuevos (como los anuncios) se ocultan siempre; uno que ya se mostró, según dónde está
     const yaMostrado = celda.getAttribute('data-x-limpio-mostrado') === clave;
-    if (celda.getAttribute(ATTR) !== nuevoEstado && yaMostrado && !sePuedeCambiar(celda)) return;
-    if (!motivo) celda.setAttribute('data-x-limpio-mostrado', clave);
+    if (yaMostrado && nuevoEstado && celda.getAttribute(ATTR) !== nuevoEstado) return;
+    // Se marca como mostrado recién cuando el post está completo (autor y botones cargados)
+    if (!motivo && autorDe(article) && propios(article, '[data-engagement-action], [role="group"]').length) {
+      celda.setAttribute('data-x-limpio-mostrado', clave);
+    }
 
     let pliegue = celda.querySelector(':scope > .x-limpio-pliegue');
     if (pliegue && (!PLEGADOS[motivo] || pliegue.getAttribute('data-clave') !== clave)) { pliegue.remove(); pliegue = null; }
@@ -2252,26 +2266,6 @@
       anotarError('escaneo', e);
       actualizarBoton();
     }
-  }
-
-  // ---------- No tocar lo que ya está a la vista ----------
-  // Ocultar un post que ya se dibujó obliga a X a cerrar el hueco; en el iPhone eso tarda y se
-  // ve negro, y si estaba arriba la pantalla salta. Una decisión que llega tarde (por ejemplo,
-  // el país de la cuenta) se aplica si el post está abajo, o en pantalla cuando no estás
-  // scrolleando (X cierra el hueco al instante); a lo que ya pasaste no se lo toca.
-  let ultimoScroll = 0;
-  window.addEventListener('scroll', () => {
-    ultimoScroll = Date.now();
-    clearTimeout(timerQuieto);
-    timerQuieto = setTimeout(programarEscaneo, 700); // al quedar quieto se aplica lo pendiente
-  }, { passive: true });
-  let timerQuieto = null;
-  // ¿Se puede cambiar este post ahora? Abajo (sin ver): sí. Ya pasado: no. En pantalla: solo quieto.
-  function sePuedeCambiar(celda) {
-    const r = celda.getBoundingClientRect();
-    if (r.top >= window.innerHeight) return true;
-    if (r.height > 0 && r.bottom <= 0) return false;
-    return Date.now() - ultimoScroll > 600;
   }
 
   function escanearSinProteger() {
