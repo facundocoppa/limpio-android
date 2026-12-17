@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.29
+// @version      2.30
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -252,6 +252,75 @@
     return String(v || '').normalize('NFKD').replace(/[̀-ͯ]/g, '')
       .toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
   }
+  // ---------- Ajustes guardados desde el panel (pisan los valores de arriba) ----------
+  const CLAVE_AJUSTES = 'xLimpioAjustes';
+  const OPCIONES_ORIGINALES = Object.assign({}, OPCIONES, { reglasEnPrueba: [...(OPCIONES.reglasEnPrueba || [])] });
+  const PAISES_ORIGINALES = [...PAISES_OCULTOS];
+  const AFRICA_ORIGINAL = [...AFRICA];
+  const REGIONES_ORIGINALES = [...REGIONES_OCULTAS];
+  const esRegionDeAfrica = (r) => /afric/i.test(normalizar(r));
+  // Nombre de país (en inglés o español) <-> código ISO, solo con lo que trae el navegador
+  const NOMBRES_REGION = (() => {
+    const porNombre = new Map(), porCodigo = new Map();
+    let en = null, es = null;
+    try { en = new Intl.DisplayNames(['en'], { type: 'region' }); } catch (_) { /* sin Intl */ }
+    try { es = new Intl.DisplayNames(['es'], { type: 'region' }); } catch (_) { /* sin Intl */ }
+    for (let i = 0; i < 26; i++) {
+      for (let j = 0; j < 26; j++) {
+        const code = String.fromCharCode(65 + i, 65 + j);
+        if (['EU', 'EZ', 'UN', 'QO', 'XA', 'XB', 'ZZ'].includes(code)) continue;
+        const nombres = [];
+        for (const dn of [es, en]) {
+          if (!dn) continue;
+          let n;
+          try { n = dn.of(code); } catch (_) { continue; }
+          if (n && n !== code && !/unknown|desconocid/i.test(n)) nombres.push(n);
+        }
+        if (!nombres.length) continue;
+        porCodigo.set(code, nombres);
+        for (const n of nombres) if (!porNombre.has(normalizar(n))) porNombre.set(normalizar(n), code);
+      }
+    }
+    return { porNombre, porCodigo };
+  })();
+  const codigoDePais = (nombre) => NOMBRES_REGION.porNombre.get(normalizar(nombre)) || null;
+  const nombreDePais = (code) => (NOMBRES_REGION.porCodigo.get(code) || [code])[0];
+  function codigosDeLista(lista) {
+    return [...new Set(lista.map(codigoDePais).filter(Boolean))];
+  }
+  let ajustes = null;
+  try { ajustes = JSON.parse(localStorage.getItem(CLAVE_AJUSTES) || 'null'); } catch (_) { ajustes = null; }
+  if (ajustes && typeof ajustes === 'object') {
+    if (ajustes.o && typeof ajustes.o === 'object') {
+      for (const [k, v] of Object.entries(ajustes.o)) {
+        if (typeof OPCIONES[k] === 'boolean' && typeof v === 'boolean') OPCIONES[k] = v;
+      }
+    }
+    if (Array.isArray(ajustes.prueba)) OPCIONES.reglasEnPrueba = ajustes.prueba.filter((x) => typeof x === 'string');
+    if (Array.isArray(ajustes.paises)) {
+      const codigos = new Set(ajustes.paises.filter((c) => /^[A-Z]{2}$/.test(c)));
+      const nombres = [];
+      for (const c of codigos) {
+        nombres.push(...(NOMBRES_REGION.porCodigo.get(c) || []));
+        // y las variantes que ya estaban escritas para ese país (Viet Nam, Pakistán...)
+        nombres.push(...PAISES_ORIGINALES.filter((n) => codigoDePais(n) === c));
+      }
+      PAISES_OCULTOS.length = 0;
+      PAISES_OCULTOS.push(...nombres);
+    }
+    if (ajustes.africa === false) {
+      AFRICA.length = 0;
+      const resto = REGIONES_OCULTAS.filter((r) => !esRegionDeAfrica(r));
+      REGIONES_OCULTAS.length = 0;
+      REGIONES_OCULTAS.push(...resto);
+    }
+    if (ajustes.surAsia === false) {
+      const resto = REGIONES_OCULTAS.filter((r) => esRegionDeAfrica(r));
+      REGIONES_OCULTAS.length = 0;
+      REGIONES_OCULTAS.push(...resto);
+    }
+  }
+
   const PAISES_SET = new Set([...PAISES_OCULTOS, ...AFRICA].map(normalizar));
   const REGIONES_SET = new Set(REGIONES_OCULTAS.map(normalizar));
 
@@ -2452,6 +2521,15 @@
     #x-limpio-panel .fila p { white-space: pre-line; font-size: 13px; }
     #x-limpio-panel button.chico { margin-top: 6px; padding: 6px 10px; width: auto; font-size: 12px; background: #1d9bf0; }
     #x-limpio-panel button:disabled { opacity: .5; }
+    #x-limpio-panel .sub { font-weight: 700; }
+    #x-limpio-panel .nota { font-size: 12px; opacity: .75; }
+    #x-limpio-panel label.opcion { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; font-size: 14px; }
+    #x-limpio-panel label.opcion input { margin-top: 3px; flex: none; }
+    #x-limpio-panel .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+    #x-limpio-panel button.chip { width: auto; margin: 0; padding: 5px 9px; font-size: 13px; border-radius: 14px; background: #536471; }
+    #x-limpio-panel .agregar { display: flex; gap: 6px; align-items: center; }
+    #x-limpio-panel .agregar input { flex: 1; min-width: 0; padding: 8px; border-radius: 8px; border: 1px solid #8899a6; font-size: 16px; background: transparent; color: inherit; }
+    #x-limpio-panel .agregar button.chico { margin-top: 0; }
     #x-limpio-panel button {
       margin-top: 14px; width: 100%; padding: 10px; border: none; border-radius: 8px;
       background: #1d9bf0; color: #fff; font: 600 14px -apple-system, system-ui, sans-serif;
@@ -2489,6 +2567,161 @@
     boton.textContent = `Filtro · ${total}` + (modoSinSpoilers() ? ' · sin spoilers' : '');
     boton.classList.toggle('error', (!!estado.error && Date.now() < esperarHasta) || !!diag.errorJS);
     if (diag.errorJS) boton.textContent += ' · error';
+  }
+
+  // ---------- Pantalla de ajustes ----------
+  const ETIQUETAS_OPCIONES = [
+    ['ocultarAnuncios', 'Anuncios'],
+    ['filtrarPorPais', 'Ocultar por país de la cuenta'],
+    ['excepcionCuentasQueSigo', 'No ocultar a quien seguís (por país)'],
+    ['ocultarPorBanderaOUbicacion', 'Bandera o ubicación de un país bloqueado'],
+    ['mostrarBanderas', 'Mostrar banderas al lado del nombre'],
+    ['avisoUbicacionSospechosa', 'Aviso ⚠️ de ubicación sospechosa'],
+    ['ocultarRespuestasVerificados', 'Tildes azules que insisten'],
+    ['ocultarRespuestasCuentasNuevas', 'Respuestas de cuentas nuevas'],
+    ['ocultarMuchosCambiosDeNombre', 'Cuentas con muchos cambios de @'],
+    ['ocultarSpamConGancho', 'Spam con gancho'],
+    ['ocultarSinFotoDePerfil', 'Cuentas sin foto de perfil'],
+    ['ocultarEngagementBait', 'Engagement bait'],
+    ['ocultarVaguePosting', 'Vague posting'],
+    ['ocultarInsultosViolentos', 'Insultos violentos'],
+    ['ocultarAlarmismo', 'Alarmismo'],
+    ['ocultarImpostoresDePeriodistas', 'Impostores de periodistas'],
+    ['ocultarVideosIAGenericos', 'Videos genéricos con IA'],
+    ['ocultarGrok', 'Grok'],
+    ['ocultarRespuestasOtrosIdiomas', 'Respuestas en otros idiomas'],
+    ['ocultarHilosDeGuru', 'Hilos de gurú'],
+    ['ocultarEncuestasDeNoSeguidos', 'Encuestas de cuentas que no seguís'],
+    ['ocultarCuentasMaquina', 'Cuentas máquina'],
+    ['plegarNotasDeLaComunidad', 'Plegar posts con Nota de la Comunidad'],
+    ['plegarNoticiasRepetidas', 'Plegar noticias repetidas'],
+    ['normalizarHumo', 'Bajar el humo de los titulares'],
+    ['ocultarModulos', 'Módulos de relleno (A quién seguir, tendencias)'],
+    ['ocultarLikesYVistas', 'Ocultar likes y vistas'],
+    ['ocultarContadorNotificaciones', 'Ocultar el contador de notificaciones'],
+    ['resaltarCuentasQueSigo', 'Línea celeste en cuentas que seguís']
+  ];
+  const MOTIVOS_PROBABLES = ['bait', 'vague', 'alarmismo', 'videoia', 'guru', 'violento', 'idioma', 'spam',
+    'sinfoto', 'nueva', 'encuesta', 'maquina', 'grok', 'impostor', 'nombres', 'bandera', 'verificado'];
+
+  function abrirAjustes() {
+    const viejo = document.getElementById('x-limpio-panel');
+    if (viejo) viejo.remove();
+    const panel = document.createElement('div');
+    panel.id = 'x-limpio-panel';
+    const caja = document.createElement('div');
+    caja.className = 'caja';
+    const el = (tag, cls, texto) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (texto != null) e.textContent = texto;
+      return e;
+    };
+    caja.appendChild(el('p', 'titulo', 'Ajustes'));
+    caja.appendChild(el('p', 'nota', 'Se guardan en este dispositivo y se aplican al recargar la página.'));
+
+    // Estado de trabajo (copia de lo que rige ahora)
+    const o = {};
+    for (const [k] of ETIQUETAS_OPCIONES) o[k] = !!OPCIONES[k];
+    const prueba = new Set(OPCIONES.reglasEnPrueba || []);
+    const paises = new Set(ajustes && Array.isArray(ajustes.paises) ? ajustes.paises : codigosDeLista(PAISES_ORIGINALES));
+    let africa = !(ajustes && ajustes.africa === false);
+    let surAsia = !(ajustes && ajustes.surAsia === false);
+
+    const casilla = (texto, valor, alCambiar) => {
+      const label = el('label', 'opcion');
+      const c = document.createElement('input');
+      c.type = 'checkbox';
+      c.checked = valor;
+      c.addEventListener('change', () => alCambiar(c.checked));
+      label.appendChild(c);
+      label.appendChild(el('span', '', texto));
+      return label;
+    };
+
+    // Países
+    caja.appendChild(el('p', 'sub', 'Países bloqueados'));
+    const chips = el('div', 'chips');
+    const pintarChips = () => {
+      chips.textContent = '';
+      for (const c of [...paises].sort((a, b) => nombreDePais(a).localeCompare(nombreDePais(b), 'es'))) {
+        const chip = el('button', 'chip', `${String.fromCodePoint(...[...c].map((ch) => 0x1F1E6 + ch.charCodeAt(0) - 65))} ${nombreDePais(c)} ✕`);
+        chip.type = 'button';
+        chip.addEventListener('click', () => { paises.delete(c); pintarChips(); });
+        chips.appendChild(chip);
+      }
+      if (!paises.size) chips.appendChild(el('span', 'nota', 'Ninguno'));
+    };
+    pintarChips();
+    caja.appendChild(chips);
+    const lista = document.createElement('datalist');
+    lista.id = 'x-limpio-paises';
+    for (const [c, nombres] of [...NOMBRES_REGION.porCodigo.entries()].sort((a, b) => a[1][0].localeCompare(b[1][0], 'es'))) {
+      const op = document.createElement('option');
+      op.value = nombres[0];
+      op.setAttribute('data-codigo', c);
+      lista.appendChild(op);
+    }
+    const agregar = el('div', 'agregar');
+    const entrada = document.createElement('input');
+    entrada.type = 'text';
+    entrada.placeholder = 'Escribí un país (ej.: Brasil)';
+    entrada.setAttribute('list', 'x-limpio-paises');
+    const aviso = el('p', 'nota', '');
+    const sumar = el('button', 'chico', 'Agregar');
+    sumar.type = 'button';
+    sumar.addEventListener('click', () => {
+      const c = codigoDePais(entrada.value);
+      if (!c) { aviso.textContent = `No encontré "${entrada.value}". Probá con el nombre en español o en inglés.`; return; }
+      paises.add(c);
+      entrada.value = '';
+      aviso.textContent = '';
+      pintarChips();
+    });
+    agregar.appendChild(entrada);
+    agregar.appendChild(sumar);
+    caja.appendChild(lista);
+    caja.appendChild(agregar);
+    caja.appendChild(aviso);
+    caja.appendChild(casilla('Todo el continente africano', africa, (v) => { africa = v; }));
+    caja.appendChild(casilla('Región "Asia del Sur" (cuentas que muestran la región y no el país)', surAsia, (v) => { surAsia = v; }));
+
+    // Filtros
+    caja.appendChild(el('p', 'sub', 'Filtros'));
+    for (const [k, texto] of ETIQUETAS_OPCIONES) caja.appendChild(casilla(texto, o[k], (v) => { o[k] = v; }));
+
+    // Reglas en prueba
+    caja.appendChild(el('p', 'sub', 'Reglas en prueba'));
+    caja.appendChild(el('p', 'nota', 'Pliegan con un botón para ver en vez de ocultar, y el panel mide si se equivocan.'));
+    for (const m of MOTIVOS_PROBABLES) {
+      caja.appendChild(casilla(NOMBRES_MOTIVO[m] || m, prueba.has(m), (v) => { if (v) prueba.add(m); else prueba.delete(m); }));
+    }
+
+    const guardar = el('button', '', 'Guardar y recargar');
+    guardar.type = 'button';
+    guardar.addEventListener('click', () => {
+      const cambios = {};
+      for (const [k] of ETIQUETAS_OPCIONES) if (o[k] !== OPCIONES_ORIGINALES[k]) cambios[k] = o[k];
+      const nuevo = { o: cambios, prueba: [...prueba], paises: [...paises], africa, surAsia };
+      try { localStorage.setItem(CLAVE_AJUSTES, JSON.stringify(nuevo)); } catch (_) { /* sin espacio */ }
+      location.reload();
+    });
+    caja.appendChild(guardar);
+    const original = el('button', 'secundario', 'Volver a los valores originales');
+    original.type = 'button';
+    original.addEventListener('click', () => {
+      try { localStorage.removeItem(CLAVE_AJUSTES); } catch (_) { /* sin almacenamiento */ }
+      location.reload();
+    });
+    caja.appendChild(original);
+    const volver = el('button', 'secundario', 'Volver sin guardar');
+    volver.type = 'button';
+    volver.addEventListener('click', () => { panel.remove(); abrirPanel(); });
+    caja.appendChild(volver);
+
+    panel.appendChild(caja);
+    panel.addEventListener('click', (e) => { if (e.target === panel) panel.remove(); });
+    document.body.appendChild(panel);
   }
 
   function abrirPanel() {
@@ -2598,6 +2831,12 @@
     }
 
     // Exportar / importar: cuentas permitidas, cuentas ya consultadas y vagueposters
+    const ajustesBtn = document.createElement('button');
+    ajustesBtn.type = 'button';
+    ajustesBtn.textContent = 'Ajustes: filtros y países';
+    ajustesBtn.addEventListener('click', () => { panel.remove(); abrirAjustes(); });
+    caja.appendChild(ajustesBtn);
+
     const exportar = document.createElement('button');
     exportar.type = 'button';
     exportar.className = 'secundario';
