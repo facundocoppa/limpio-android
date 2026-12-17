@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.19
+// @version      2.20
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -18,6 +18,11 @@
 
 (function () {
   'use strict';
+
+  // Una sola copia por página: si quedó otra instalada, esta no hace nada.
+  // (Un evento del documento lo ven todas las copias, estén donde estén.)
+  if (!document.dispatchEvent(new CustomEvent('x-limpio-hay-otro', { cancelable: true }))) return;
+  document.addEventListener('x-limpio-hay-otro', (e) => e.preventDefault());
 
   // =====================================================================
   // OPCIONES: poné false en lo que quieras apagar
