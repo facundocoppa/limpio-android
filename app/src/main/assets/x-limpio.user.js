@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.23
+// @version      2.24
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -2109,9 +2109,9 @@
 
     // Si cambiaría de visible a oculto (o al revés) un post que ya pasaste, no se toca
     const nuevoEstado = motivo ? (PLEGADOS[motivo] ? 'plegado' : motivo) : null;
-    // Solo cuenta si ese mismo post ya se te mostró antes (los nuevos, como los anuncios, se ocultan siempre)
+    // Los posts nuevos (como los anuncios) se ocultan siempre; uno que ya se mostró, según dónde está
     const yaMostrado = celda.getAttribute('data-x-limpio-mostrado') === clave;
-    if (celda.getAttribute(ATTR) !== nuevoEstado && yaMostrado && yaPasado(celda)) return;
+    if (celda.getAttribute(ATTR) !== nuevoEstado && yaMostrado && !sePuedeCambiar(celda)) return;
     if (!motivo) celda.setAttribute('data-x-limpio-mostrado', clave);
 
     let pliegue = celda.querySelector(':scope > .x-limpio-pliegue');
@@ -2254,14 +2254,25 @@
     }
   }
 
-  // ---------- No mover lo que ya pasaste ----------
-  // Cambiar el alto de un post que está por encima de lo que estás leyendo hace saltar la
-  // pantalla (sobre todo en Safari, con la lista virtual de X). Si la decisión llega tarde
-  // para un post que ya pasaste, se deja como está; si volvés a subir, se aplica ahí.
-  const yaPasado = (celda) => {
+  // ---------- No tocar lo que ya está a la vista ----------
+  // Ocultar un post que ya se dibujó obliga a X a cerrar el hueco; en el iPhone eso tarda y se
+  // ve negro, y si estaba arriba la pantalla salta. Una decisión que llega tarde (por ejemplo,
+  // el país de la cuenta) se aplica si el post está abajo, o en pantalla cuando no estás
+  // scrolleando (X cierra el hueco al instante); a lo que ya pasaste no se lo toca.
+  let ultimoScroll = 0;
+  window.addEventListener('scroll', () => {
+    ultimoScroll = Date.now();
+    clearTimeout(timerQuieto);
+    timerQuieto = setTimeout(programarEscaneo, 700); // al quedar quieto se aplica lo pendiente
+  }, { passive: true });
+  let timerQuieto = null;
+  // ¿Se puede cambiar este post ahora? Abajo (sin ver): sí. Ya pasado: no. En pantalla: solo quieto.
+  function sePuedeCambiar(celda) {
     const r = celda.getBoundingClientRect();
-    return r.height > 0 && r.bottom <= 0; // entero por encima de la pantalla
-  };
+    if (r.top >= window.innerHeight) return true;
+    if (r.height > 0 && r.bottom <= 0) return false;
+    return Date.now() - ultimoScroll > 600;
+  }
 
   function escanearSinProteger() {
     diag.escaneos++;
