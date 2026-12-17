@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.21
+// @version      2.22
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -1732,6 +1732,7 @@
   }
 
   const cacheAnuncios = new Map();
+  const RE_ANUNCIO_DE = /^(ad|anuncio|publicidad|promocionado|patrocinado|promoted|sponsored)\s+(from|de|por|by)\b/;
   function esAnuncio(article, clave) {
     if (article.closest('[data-key^="promoted"], [data-key*="promoted-tweet"]')) return true;
     if (cacheAnuncios.has(clave)) return cacheAnuncios.get(clave);
@@ -1740,10 +1741,12 @@
     let n;
     while ((n = w.nextNode())) {
       const t = normalizar(n.nodeValue);
-      if (!t || t.length > 20) continue;
+      if (!t || t.length > 120) continue;
       const el = n.parentElement;
       if (el && el.closest('[data-testid="tweetText"], div[lang]')) continue;
-      if (ETIQUETAS_ANUNCIO_EXACTAS.includes(t)) { res = true; break; }
+      if (t.length <= 20 && ETIQUETAS_ANUNCIO_EXACTAS.includes(t)) { res = true; break; }
+      // En el celular X pone "Ad from banco.com.ar" debajo del anuncio
+      if (RE_ANUNCIO_DE.test(t) || (el && RE_ANUNCIO_DE.test(normalizar(el.textContent || '').slice(0, 120)))) { res = true; break; }
     }
     // Solo se recuerda cuando el post ya cargó su texto o su usuario
     if (res || nombreDe(article)) cacheAnuncios.set(clave, res);
