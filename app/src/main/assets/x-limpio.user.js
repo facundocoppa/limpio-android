@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X limpio
 // @description  Saca anuncios y relleno de X, filtra por país y por respuestas de verificados pagos, muestra banderas y oculta likes y vistas.
-// @version      2.24
+// @version      2.25
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -2119,7 +2119,7 @@
 
     if (motivo) {
       const valor = PLEGADOS[motivo] ? 'plegado' : motivo;
-      if (celda.getAttribute(ATTR) !== valor) celda.setAttribute(ATTR, valor);
+      if (celda.getAttribute(ATTR) !== valor) { celda.setAttribute(ATTR, valor); if (yaMostrado) empujarLista(); }
       if (PLEGADOS[motivo] && !pliegue) {
         pliegue = document.createElement('div');
         pliegue.className = 'x-limpio-pliegue';
@@ -2252,6 +2252,20 @@
       anotarError('escaneo', e);
       actualizarBoton();
     }
+  }
+
+  // ---------- Que X recalcule la lista al instante ----------
+  // Al ocultar un post que ya estaba dibujado, X deja su lugar vacío hasta que vuelve a medir
+  // la lista (en el iPhone eso tarda y se ve negro). El aviso de "cambió el tamaño de la
+  // ventana" (el mismo que al girar el teléfono) hace que la mida enseguida.
+  let empujePendiente = false;
+  function empujarLista() {
+    if (empujePendiente) return;
+    empujePendiente = true;
+    requestAnimationFrame(() => {
+      empujePendiente = false;
+      try { window.dispatchEvent(new Event('resize')); } catch (_) { /* sin efecto */ }
+    });
   }
 
   // ---------- No tocar lo que ya está a la vista ----------
