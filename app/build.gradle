@@ -22,10 +22,12 @@ android {
 
     signingConfigs {
         limpio {
+            // El archivo de firma NO está en el repo: GitHub Actions lo arma desde el secreto
+            // LIMPIO_KEYSTORE_B64. La contraseña puede ser pública porque sin el archivo no sirve.
             storeFile rootProject.file('firma/limpio.jks')
-            storePassword 'limpio-android'
+            storePassword 'limpio-firma-2026'
             keyAlias 'limpio'
-            keyPassword 'limpio-android'
+            keyPassword 'limpio-firma-2026'
         }
     }
 

@@ -19,12 +19,27 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Firma (desde el secreto LIMPIO_KEYSTORE_B64)
+        env:
+          FIRMA: ${{ secrets.LIMPIO_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$FIRMA" ]; then
+            echo "::error::Falta el secreto LIMPIO_KEYSTORE_B64: sin él no se puede firmar la APK"
+            exit 1
+          fi
+          mkdir -p firma
+          printf '%s' "$FIRMA" | base64 -d > firma/limpio.jks
+
       - name: Compilar
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
           cp app/build/outputs/apk/release/app-release.apk limpio.apk
+          # Que la APK salga firmada con la firma nueva y no con otra
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs limpio.apk | tee firma.txt
+          grep -qi "SHA-256 digest: 9063ab687127d5e50c146e61d6458d93f06784352bc1ef6afd67ffd13d1484fa" firma.txt
 
       - name: Guardar como artefacto
         uses: actions/upload-artifact@v4

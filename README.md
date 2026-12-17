@@ -29,8 +29,10 @@ con número de versión mayor. Se instala encima de la anterior sin perder la se
 
 ## Notas
 
-- La firma (`firma/limpio.jks`) va en el repo para que todas las APK tengan la misma firma
-  y se puedan actualizar. Por eso conviene que el repo sea privado.
+- La firma de la APK no está en el repo: GitHub Actions la arma desde el secreto
+  `LIMPIO_KEYSTORE_B64` (el archivo .jks en Base64). Guardá una copia del .jks fuera de GitHub:
+  los secretos no se pueden volver a descargar, y sin esa firma no se pueden publicar
+  actualizaciones que se instalen encima.
 - Opcional: si en `gradle.properties` se pone `urlScripts=` con una carpeta web que tenga los
   `.user.js`, la app baja las versiones nuevas sola y las usa la próxima vez que se abre.
   Solo usa la copia bajada si su `@version` es mayor que la del script que viene adentro.
